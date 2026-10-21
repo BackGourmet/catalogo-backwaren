@@ -791,6 +791,85 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
   var PRODUCTS = CATALOG.map(function(r){ return {id:r[0], cod:r[1], ref:r[1], sref:r[2], name:r[3], de:r[4], desc:r[5], fam:r[6], sub:r[7], sp:r[8], tags:r[9], uso:r[10], im:r[11], life:r[12]}; });
   var byId = {}; PRODUCTS.forEach(function(p){ byId[p.id] = p; });
 
+  /* Datos de Sage: copia nocturna en Supabase (vista pública catalog_articles_public, sin precios).
+     Lo que ya tiene el catálogo manda: Sage solo rellena lo que falta, esconde lo obsoleto o de baja
+     y añade los artículos activos nuevos de las familias que el catálogo ya tiene. Si un producto del
+     catálogo no está en Sage, se queda como está. Se guarda una copia en el navegador para pintar al momento. */
+  var SB_URL = "https://bjtwtltxqodgickepcen.supabase.co", SB_KEY = "sb_publishable_yo0SNKFj3Nx0oWe0p5IOTw_67jsPehp";
+  function sb(path, body){
+    return fetch(SB_URL + "/rest/v1/" + path, { method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
+      headers: { apikey: SB_KEY, Authorization: "Bearer " + SB_KEY, "Content-Type": "application/json" } })
+      .then(function(r){ return r.ok ? r.json() : null; });
+  }
+  var BASE = PRODUCTS.slice(), sageHidden = {}, SAGE_CACHE = "bg-sage-v1";
+  var baseIds = {}; BASE.forEach(function(p){ p.sp0 = p.sp; p.sref0 = p.sref; baseIds[p.id] = true; });
+  function sageName(s){ s = String(s || "").replace(/\s+/g, " ").trim(); if(s && s === s.toUpperCase()){ s = s.toLowerCase(); s = s.charAt(0).toUpperCase() + s.slice(1); } return s; }
+  function sageImg(u){ return /^https:\/\/[^\s"'()<>\\]+$/.test(u || "") && !/placeholder/i.test(u) ? u : null; }
+  function sageSpecs(a){
+    a = a || {}; var o = {};
+    function v(k){ var x = a[k]; return x == null ? "" : String(x).trim(); }
+    if(v("peso")) o.peso = v("peso").replace(/\s*grs?\.?$/i, " g").replace(/\s*kgs?\.?$/i, " kg");
+    if(v("unidades")) o.uds = v("unidades");
+    if(v("descongelar")) o.descongelar = v("descongelar");
+    if(v("temp_horno")) o.temp = v("temp_horno").replace(/\s*º\s*c?$/i, " °C");
+    if(v("tiempo_horno")) o.tiempo = v("tiempo_horno");
+    if(v("vapor")) o.vapor = v("vapor");
+    return o;
+  }
+  function vote(m, k, v){ if(!k || !v) return; var x = m[k] = m[k] || {}; x[v] = (x[v] || 0) + 1; }
+  function top(m, k){ var x = m[k], best = null; if(!x) return null; for(var v in x){ if(best === null || x[v] > x[best]) best = v; } return best; }
+  function applySage(rows){
+    if(!Array.isArray(rows) || !rows.length) return false;
+    var sage = {}; rows.forEach(function(r){ if(r && r.codigo) sage[String(r.codigo)] = r; });
+    var famOf = {}, famOfSub = {}, subName = {}, list = [];
+    sageHidden = {};
+    BASE.forEach(function(p){
+      var r = sage[p.id];
+      p.sp = p.sp0; p.sref = p.sref0;
+      if(!r) { list.push(p); return; }
+      if(r.activo === false){ sageHidden[p.id] = true; return; }
+      var fill = sageSpecs(r.atributos);
+      if(p.sp0.peso_bolsa) delete fill.peso;
+      p.sp = Object.assign({}, fill, p.sp0);
+      if(!p.sref0 || p.sref0 === "-") p.sref = r.codigo_alt2 || p.sref0;
+      vote(famOf, r.familia, p.fam); vote(famOfSub, r.familia + "|" + r.subfamilia, p.fam);
+      vote(subName, r.familia + "|" + r.subfamilia, p.sub);
+      list.push(p);
+    });
+    rows.forEach(function(r){
+      var id = String(r.codigo || ""); if(!id || r.activo === false || sage[id] !== r || baseIds[id]) return;
+      var k = r.familia + "|" + r.subfamilia, fam = top(famOfSub, k) || top(famOf, r.familia);
+      var name = sageName(r.descripcion);
+      if(!fam || !famBy[fam] || !name) return; // familia que el catálogo no trabaja: no se añade
+      var p = byId[id] || {};
+      p.id = id; p.cod = id; p.ref = id; p.sref = r.codigo_alt2 || ""; p.name = name; p.de = ""; p.desc = "";
+      p.fam = fam; p.sub = top(subName, k) || sageName(r.subfamilia_nombre); p.sp = sageSpecs(r.atributos);
+      p.tags = []; p.uso = null; p.im = null; p.img = sageImg(r.imagen); p.life = []; p.sage = true;
+      byId[id] = p; list.push(p);
+    });
+    PRODUCTS = list;
+    return true;
+  }
+  (function(){ try { applySage(JSON.parse(localStorage.getItem(SAGE_CACHE) || "null")); } catch(e){} })();
+  function loadSage(done){
+    var cols = "select=codigo,codigo_alt2,descripcion,familia,subfamilia,subfamilia_nombre,imagen,atributos,activo", out = [];
+    function page(from){
+      return sb("catalog_articles_public?" + cols + "&activo=is.true&order=codigo&limit=1000&offset=" + from).then(function(rows){
+        if(!Array.isArray(rows)) throw 0;
+        out = out.concat(rows); return rows.length === 1000 ? page(from + 1000) : out;
+      });
+    }
+    var ids = BASE.map(function(p){ return '"' + String(p.id).replace(/"/g, "") + '"'; }).join(",");
+    Promise.all([page(0), sb("catalog_articles_public?" + cols + "&activo=is.false&codigo=in.(" + encodeURIComponent(ids) + ")")])
+      .then(function(res){
+        if(!Array.isArray(res[1])) return;
+        var rows = res[0].concat(res[1]);
+        if(!rows.length) return;
+        try { localStorage.setItem(SAGE_CACHE, JSON.stringify(rows)); } catch(e){}
+        if(applySage(rows)) done();
+      }).catch(function(){});
+  }
+
   var SHOW = [
     {key:"walnuss", short:"Walnuss", name:"Walnussbrot", word:"Walnussbrot", accent:"pan de nueces", ic:"i-pan", pid:"0104082",
       specs:[["i-flag","Origen","Panadería alemana"],["i-box","Formato","750 g · 12 por caja"],["i-oven","Horno","210 °C · 16 min"],["i-tag","Código","0104082"]]},
@@ -916,8 +995,8 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
   var FAMIMG = {pan:"cat/fam-pan.webp", bolleria:"cat/fam-bolleria.webp", pasteleria:"cat/fam-pasteleria.webp", postres:"cat/fam-postres.webp", balear:"cat/fam-balear.webp", singluten:"cat/fam-singluten.webp", gama:"cat/fam-gama.webp"};
   var TH_COLS = 16, TH_ROWS = 17;
   function thumbStyle(p){ if(!p.im) return ""; var t = p.im[2], c = t % TH_COLS, r = Math.floor(t / TH_COLS); return 'background-position:'+(c/(TH_COLS-1)*100).toFixed(3)+'% '+(r/(TH_ROWS-1)*100).toFixed(3)+'%'; }
-  function thumbHtml(p, fm){ return p.im ? '<span class="thumb" style="'+thumbStyle(p)+'"></span>' : ic(fm.ic, stroke(fm)).replace("<svg ", "<svg"+strokeStyle(fm)+" "); }
-  function bigHtml(p, alt, lazy){ if(!p.im) return ""; var k = p.im[1], url = 'cat/p'+String(p.im[0]).padStart(2,"0")+'.webp'; return '<span class="big" role="img" aria-label="'+esc(alt)+'"'+(lazy ? ' data-bg="'+url+'"' : '')+' style="'+(lazy ? '' : 'background-image:url('+url+');')+'background-position:'+((k%4)/3*100).toFixed(3)+'% '+(Math.floor(k/4)/2*100).toFixed(3)+'%"></span>'; }
+  function thumbHtml(p, fm){ if(!p.im && p.img) return '<span class="thumb" style="background-image:url(&quot;'+esc(p.img)+'&quot;);background-size:cover;background-position:center"></span>'; return p.im ? '<span class="thumb" style="'+thumbStyle(p)+'"></span>' : ic(fm.ic, stroke(fm)).replace("<svg ", "<svg"+strokeStyle(fm)+" "); }
+  function bigHtml(p, alt, lazy){ if(!p.im && p.img) return '<span class="big" role="img" aria-label="'+esc(alt)+'"'+(lazy ? ' data-bg="&quot;'+esc(p.img)+'&quot;"' : '')+' style="'+(lazy ? '' : 'background-image:url(&quot;'+esc(p.img)+'&quot;);')+'background-size:contain;background-position:center"></span>'; if(!p.im) return ""; var k = p.im[1], url = 'cat/p'+String(p.im[0]).padStart(2,"0")+'.webp'; return '<span class="big" role="img" aria-label="'+esc(alt)+'"'+(lazy ? ' data-bg="'+url+'"' : '')+' style="'+(lazy ? '' : 'background-image:url('+url+');')+'background-position:'+((k%4)/3*100).toFixed(3)+'% '+(Math.floor(k/4)/2*100).toFixed(3)+'%"></span>'; }
   function mins(v){
     if(!v) return null; var u = String(v).toLowerCase();
     if(u === "no") return 0; if(u === "sí" || u === "si") return null;
@@ -1012,7 +1091,7 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
     var fmt = [p.sp.peso || p.sp.peso_bolsa, p.sp.uds ? p.sp.uds + " uds./caja" : ""].filter(Boolean).join(" · ");
     var prep = prepText(p);
     return '<li class="pcard'+(on?" on":"")+'" data-id="'+p.id+'">'+
-      '<button type="button" class="pc-img" data-ficha="'+p.id+'" aria-label="Ver ficha de '+esc(p.name)+'">'+(p.im ? bigHtml(p, p.name, true) : '<span class="pc-ic">'+ic(fm.ic, "gold")+'</span>')+(p.tags.indexOf("nuevo") > -1 ? '<span class="pc-new">Novedad</span>' : '')+'</button>'+
+      '<button type="button" class="pc-img" data-ficha="'+p.id+'" aria-label="Ver ficha de '+esc(p.name)+'">'+(p.im || p.img ? bigHtml(p, p.name, true) : '<span class="pc-ic">'+ic(fm.ic, "gold")+'</span>')+(p.tags.indexOf("nuevo") > -1 ? '<span class="pc-new">Novedad</span>' : '')+'</button>'+
       '<div class="pc-body"><span class="pc-sub">'+esc(p.sub || fm.name)+'</span><button type="button" class="nm-btn" data-ficha="'+p.id+'" tabindex="-1" aria-hidden="true"><span class="nm">'+esc(p.name)+'</span></button>'+
       '<span class="rf">'+(p.cod ? "Cód. "+esc(p.cod) : "Código pendiente")+(fmt ? ' · '+esc(fmt) : '')+'</span>'+
       (prep.length ? '<span class="pc-prep">'+prep.map(function(x, i){ return '<span class="'+(i===0 && /Directo/.test(x) ? 'ok' : '')+'">'+esc(x)+'</span>'; }).join("")+'</span>' : '')+'</div>'+
@@ -1023,7 +1102,7 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
   function rowHtml(p){
     var on = sel.indexOf(p.id) > -1, fm = famBy[p.fam];
     var fmt = [p.sp.peso || p.sp.peso_bolsa, p.sp.uds ? p.sp.uds + " uds./caja" : ""].filter(Boolean).join(" · ");
-    return '<li class="prow'+(on?" on":"")+'" data-id="'+p.id+'"><span class="pic '+(p.im?"clear":fm.tint)+'" data-ficha="'+p.id+'" aria-hidden="true">'+thumbHtml(p, fm)+'</span>'+
+    return '<li class="prow'+(on?" on":"")+'" data-id="'+p.id+'"><span class="pic '+(p.im||p.img?"clear":fm.tint)+'" data-ficha="'+p.id+'" aria-hidden="true">'+thumbHtml(p, fm)+'</span>'+
       '<span><button type="button" class="nm-btn" data-ficha="'+p.id+'" aria-label="Ver ficha de '+esc(p.name)+'"><span class="nm">'+esc(p.name)+'</span></button><span class="rf">'+(p.cod?"Cód. "+esc(p.cod):'<span class="pend" style="font-size:.66rem;padding:1px 7px">Código pendiente</span>')+(fmt?' · '+esc(fmt):'')+'</span>'+
       (prepText(p).length ? '<span class="rf rp">'+esc(prepText(p).join(" · "))+'</span>' : '')+
       (p.tags.length ? '<span class="tagl">'+p.tags.map(function(t){ return '<span>'+esc(TAGN[t])+'</span>'; }).join("")+'</span>' : "")+'</span>'+
@@ -1092,7 +1171,7 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
     var t = tabs.filter(function(x){ return x[0] === fichaTab; })[0] || tabs[0];
     var life = (p.life || [])[0], main, cls = f.tint;
     if(t[0] === "3d") main = '<div class="ph">'+ic("i-cube","gold")+'<b>Gíralo en 3D</b><span>Este producto tiene modelo en el escaparate de inicio.</span><button type="button" class="btn btn-dark" data-go3d="'+p.id+'">Abrir en 3D</button></div>';
-    else if(t[0] === "solo" && p.im){ main = bigHtml(p, p.name+", foto de producto del Catálogo 2026"); cls = "clear"; }
+    else if(t[0] === "solo" && (p.im || p.img)){ main = bigHtml(p, p.name+(p.sage ? ", foto de producto" : ", foto de producto del Catálogo 2026")); cls = "clear"; }
     else if(t[0] === "uso" && life && LIFE[life]){ main = '<img src="'+LIFE[life][0]+'" alt="'+esc(LIFE[life][1])+'" loading="lazy" style="width:100%;height:100%;object-fit:cover"><span class="gal-note">Sugerencia de presentación</span>'; }
     else if(m[t[0]] && t[0] === "video") main = '<video src="'+esc(m.video)+'" controls playsinline preload="metadata" style="width:100%;height:100%;object-fit:cover"></video>';
     else if(m[t[0]]) main = '<img src="'+esc(m[t[0]])+'" alt="'+esc(p.name)+', '+esc(t[1].toLowerCase())+'" style="width:100%;height:100%;object-fit:cover">';
@@ -1120,9 +1199,9 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
       '<button type="button" class="btn '+(on?"btn-oval":"btn-dark")+'" data-fadd="'+p.id+'">'+ic(on?"i-check":"i-plus")+(on?"En tu pedido":"Añadir al pedido")+'</button></div>'+
       (p.tags.length ? '<div class="f-tags">'+p.tags.map(function(x){ return '<span>'+esc(TAGN[x])+'</span>'; }).join("")+'</div>' : "")+
       '<dl class="f-specs">'+rows.map(function(r){ return '<div><dt>'+r[0]+'</dt><dd>'+r[1]+'</dd></div>'; }).join("")+'</dl>'+
-      '<p class="fine f-note">Datos del Catálogo 2026. Las instrucciones de horneado son orientativas y dependen de cada horno.</p>'+
+      '<p class="fine f-note">'+(p.sage ? "Datos de Sage, al día cada noche." : "Datos del Catálogo 2026.")+' Las instrucciones de horneado son orientativas y dependen de cada horno.</p>'+
       (extra ? '<div class="f-desc"><h3>Qué es</h3><p>'+esc(extra)+'</p></div>' : "")+
-      (rel.length ? '<div class="f-rel"><h3>Más de '+esc((p.sub || f.name).toLowerCase())+'</h3><ul>'+rel.map(function(x){ var fx = famBy[x.fam]; return '<li><button type="button" data-ficha="'+x.id+'"><span class="pic '+(x.im?"clear":fx.tint)+'">'+thumbHtml(x, fx)+'</span><b>'+esc(x.name)+'</b></button></li>'; }).join("")+'</ul></div>' : "");
+      (rel.length ? '<div class="f-rel"><h3>Más de '+esc((p.sub || f.name).toLowerCase())+'</h3><ul>'+rel.map(function(x){ var fx = famBy[x.fam]; return '<li><button type="button" data-ficha="'+x.id+'"><span class="pic '+(x.im||x.img?"clear":fx.tint)+'">'+thumbHtml(x, fx)+'</span><b>'+esc(x.name)+'</b></button></li>'; }).join("")+'</ul></div>' : "");
   }
   function openFicha(id, tab){
     if(!byId[id]) return;
@@ -1236,7 +1315,7 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
   }
 
   // Parseo del último pedido, que llega codificado en la URL como "COD1xCANT1,COD2xCANT2..."
-  // (el catálogo no tiene conexión propia a Supabase, así que el bot se lo pasa así).
+  // (si el enlace trae la clave personal «k», se completa con el último albarán de Sage; ver loadClient).
   var lastOrderItems = lastOrderRaw.split(",").map(function(pair){
     var m = pair.match(/^(.+)x(\d+)$/);
     return m ? { id: m[1], qty: parseInt(m[2], 10) } : null;
@@ -1247,7 +1326,36 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
   var freqProducts = freqRaw.split(",").map(function(pair){
     var m = pair.match(/^(.+)x(\d+)$/);
     return m ? { id: m[1], timesOrdered: parseInt(m[2], 10) } : null;
-  }).filter(function(x){ return x && byId[x.id]; });
+  }).filter(function(x){ return x && byId[x.id] && !sageHidden[x.id]; });
+
+  // Enlace personal: la clave «k» que pone el bot en el enlace de cada cliente. Con ella el catálogo
+  // lee de Supabase solo lo de ese cliente (habituales y último albarán, sacados de Sage cada noche).
+  // Sin clave válida se usa lo que venga en la URL, como hasta ahora.
+  var clientKey = (params.get("k") || "").trim().toLowerCase();
+  if(!/^[0-9a-f]{48}$/.test(clientKey)) clientKey = "";
+  var clientData = null;
+  function clientFreq(){
+    return ((clientData && clientData.habituales) || []).map(function(h){ return { id: String(h.codigo), timesOrdered: h.veces | 0 }; })
+      .filter(function(x){ return byId[x.id] && !sageHidden[x.id]; });
+  }
+  function applyClient(){
+    if(!clientData) return;
+    var f = clientFreq(); if(f.length) freqProducts = f;
+    var u = clientData.ultimo;
+    if(!lastOrderRaw && u && u.lineas){
+      lastOrderItems = u.lineas.map(function(l){ return { id: String(l.codigo), qty: Math.max(1, Math.round(+l.unidades || 1)) }; })
+        .filter(function(x){ return byId[x.id]; });
+    }
+  }
+  function loadClient(){
+    if(!clientKey) return;
+    sb("rpc/catalog_client", { p_token: clientKey }).then(function(c){
+      if(!c || !c.cliente) return;
+      clientData = c; applyClient();
+      renderFreqProducts(); renderLastOrderPane();
+      document.dispatchEvent(new CustomEvent("bg-client", { detail: { nombre: c.nombre || "" } }));
+    }).catch(function(){});
+  }
 
   var qty = {};
   // Stub vacío: renderHeroAdd pertenecía al escaparate 3D de la web completa, que no existe
@@ -1374,6 +1482,12 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
   renderCounts();
   renderLastOrderPane();
   renderFreqProducts();
+  loadClient();
+  loadSage(function(){
+    if(clientData) applyClient(); else freqProducts = freqProducts.filter(function(x){ return byId[x.id] && !sageHidden[x.id]; });
+    renderTabs(); renderProducts(); renderSheet(); renderCounts(); renderFreqProducts(); renderLastOrderPane();
+    if(fichaId) renderFicha();
+  });
 
   // "Tus productos habituales": las tarjetas en línea (arriba del todo) están siempre visibles
   // mientras haya productos. Cuando el scroll las saca de la pantalla, aparece el botón fijo
@@ -1706,17 +1820,21 @@ body{background:var(--bg)!important}
   var q = new URLSearchParams(location.search);
   var name = (q.get('name') || q.get('cliente') || '').trim().slice(0, 40);
   var phone = (q.get('phone') || '').replace(/\D/g, '');
+  document.addEventListener('bg-client', function(e){ if (!name && e.detail && e.detail.nombre) { name = String(e.detail.nombre).trim().slice(0, 40); paint(); } });
   function fmt(p){ if (p.length === 11 && p.indexOf('34') === 0) p = p.slice(2); return p.replace(/(\d{3})(\d{3})(\d{3})$/, '$1 $2 $3'); }
   var esc = function(v){ return String(v).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); };
-  if (name || phone) {
-    var initial = (name || '#').charAt(0).toUpperCase();
-    el.innerHTML = '<i aria-hidden="true">' + esc(initial) + '</i><b>' + esc(name || fmt(phone)) + '</b>' + (name && phone ? '<small>' + esc(fmt(phone)) + '</small>' : '');
-    el.title = 'Has entrado como ' + (name ? name + ' · ' : '') + (phone ? '+' + phone : '');
-  } else {
-    el.classList.add('anon');
-    el.innerHTML = '<i aria-hidden="true">?</i><b>Sin identificar</b>';
-    el.title = 'Abre el catálogo desde el enlace del bot de WhatsApp para asociar el pedido';
+  function paint() {
+    el.classList.toggle('anon', !(name || phone));
+    if (name || phone) {
+      var initial = (name || '#').charAt(0).toUpperCase();
+      el.innerHTML = '<i aria-hidden="true">' + esc(initial) + '</i><b>' + esc(name || fmt(phone)) + '</b>' + (name && phone ? '<small>' + esc(fmt(phone)) + '</small>' : '');
+      el.title = 'Has entrado como ' + (name ? name + ' · ' : '') + (phone ? '+' + phone : '');
+    } else {
+      el.innerHTML = '<i aria-hidden="true">?</i><b>Sin identificar</b>';
+      el.title = 'Abre el catálogo desde el enlace del bot de WhatsApp para asociar el pedido';
+    }
   }
+  paint();
 })();
 </script>
 <script>
