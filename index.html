@@ -792,9 +792,10 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
   var byId = {}; PRODUCTS.forEach(function(p){ byId[p.id] = p; });
 
   /* Datos de Sage: copia nocturna en Supabase (vista pública catalog_articles_public, sin precios).
-     Lo que ya tiene el catálogo manda: Sage solo rellena lo que falta, esconde lo obsoleto o de baja
-     y añade los artículos activos nuevos de las familias que el catálogo ya tiene. Si un producto del
-     catálogo no está en Sage, se queda como está. Se guarda una copia en el navegador para pintar al momento. */
+     Sage manda: cada dato que Sage tenga (nombre, línea, ref. del obrador, foto, peso, horno…) sustituye
+     al del catálogo; lo que Sage no tiene (alemán, textos, etiquetas, fotos de uso) se queda como estaba.
+     Esconde lo obsoleto o de baja y añade los artículos activos nuevos de las familias del catálogo.
+     Si un producto del catálogo no está en Sage, no se toca. Copia en el navegador para pintar al momento. */
   var SB_URL = "https://bjtwtltxqodgickepcen.supabase.co", SB_KEY = "sb_publishable_yo0SNKFj3Nx0oWe0p5IOTw_67jsPehp";
   function sb(path, body){
     return fetch(SB_URL + "/rest/v1/" + path, { method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
@@ -802,7 +803,7 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
       .then(function(r){ return r.ok ? r.json() : null; });
   }
   var BASE = PRODUCTS.slice(), sageHidden = {}, SAGE_CACHE = "bg-sage-v1";
-  var baseIds = {}; BASE.forEach(function(p){ p.sp0 = p.sp; p.sref0 = p.sref; baseIds[p.id] = true; });
+  var baseIds = {}; BASE.forEach(function(p){ p.sp0 = p.sp; p.sref0 = p.sref; p.name0 = p.name; p.sub0 = p.sub; baseIds[p.id] = true; });
   function sageName(s){ s = String(s || "").replace(/\s+/g, " ").trim(); if(s && s === s.toUpperCase()){ s = s.toLowerCase(); s = s.charAt(0).toUpperCase() + s.slice(1); } return s; }
   function sageImg(u){ return /^https:\/\/[^\s"'()<>\\]+$/.test(u || "") && !/placeholder/i.test(u) ? u : null; }
   function sageSpecs(a){
@@ -821,19 +822,21 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
   function applySage(rows){
     if(!Array.isArray(rows) || !rows.length) return false;
     var sage = {}; rows.forEach(function(r){ if(r && r.codigo) sage[String(r.codigo)] = r; });
-    var famOf = {}, famOfSub = {}, subName = {}, list = [];
+    var famOf = {}, famOfSub = {}, list = [];
     sageHidden = {};
     BASE.forEach(function(p){
       var r = sage[p.id];
-      p.sp = p.sp0; p.sref = p.sref0;
+      p.sp = p.sp0; p.sref = p.sref0; p.name = p.name0; p.sub = p.sub0; p.img = null; p.sage = false;
       if(!r) { list.push(p); return; }
       if(r.activo === false){ sageHidden[p.id] = true; return; }
-      var fill = sageSpecs(r.atributos);
-      if(p.sp0.peso_bolsa) delete fill.peso;
-      p.sp = Object.assign({}, fill, p.sp0);
-      if(!p.sref0 || p.sref0 === "-") p.sref = r.codigo_alt2 || p.sref0;
+      var sp = sageSpecs(r.atributos);
+      if(p.sp0.peso_bolsa && sp.peso){ sp.peso_bolsa = sp.peso; delete sp.peso; } // en bolsas, el peso de Sage es el de la bolsa
+      p.sp = Object.assign({}, p.sp0, sp);
+      p.sref = r.codigo_alt2 || p.sref0;
+      p.name = sageName(r.descripcion) || p.name0;
+      p.sub = sageName(r.subfamilia_nombre) || p.sub0;
+      p.img = sageImg(r.imagen); p.sage = true;
       vote(famOf, r.familia, p.fam); vote(famOfSub, r.familia + "|" + r.subfamilia, p.fam);
-      vote(subName, r.familia + "|" + r.subfamilia, p.sub);
       list.push(p);
     });
     rows.forEach(function(r){
@@ -843,7 +846,7 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
       if(!fam || !famBy[fam] || !name) return; // familia que el catálogo no trabaja: no se añade
       var p = byId[id] || {};
       p.id = id; p.cod = id; p.ref = id; p.sref = r.codigo_alt2 || ""; p.name = name; p.de = ""; p.desc = "";
-      p.fam = fam; p.sub = top(subName, k) || sageName(r.subfamilia_nombre); p.sp = sageSpecs(r.atributos);
+      p.fam = fam; p.sub = sageName(r.subfamilia_nombre); p.sp = sageSpecs(r.atributos);
       p.tags = []; p.uso = null; p.im = null; p.img = sageImg(r.imagen); p.life = []; p.sage = true;
       byId[id] = p; list.push(p);
     });
@@ -995,8 +998,8 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
   var FAMIMG = {pan:"cat/fam-pan.webp", bolleria:"cat/fam-bolleria.webp", pasteleria:"cat/fam-pasteleria.webp", postres:"cat/fam-postres.webp", balear:"cat/fam-balear.webp", singluten:"cat/fam-singluten.webp", gama:"cat/fam-gama.webp"};
   var TH_COLS = 16, TH_ROWS = 17;
   function thumbStyle(p){ if(!p.im) return ""; var t = p.im[2], c = t % TH_COLS, r = Math.floor(t / TH_COLS); return 'background-position:'+(c/(TH_COLS-1)*100).toFixed(3)+'% '+(r/(TH_ROWS-1)*100).toFixed(3)+'%'; }
-  function thumbHtml(p, fm){ if(!p.im && p.img) return '<span class="thumb" style="background-image:url(&quot;'+esc(p.img)+'&quot;);background-size:cover;background-position:center"></span>'; return p.im ? '<span class="thumb" style="'+thumbStyle(p)+'"></span>' : ic(fm.ic, stroke(fm)).replace("<svg ", "<svg"+strokeStyle(fm)+" "); }
-  function bigHtml(p, alt, lazy){ if(!p.im && p.img) return '<span class="big" role="img" aria-label="'+esc(alt)+'"'+(lazy ? ' data-bg="&quot;'+esc(p.img)+'&quot;"' : '')+' style="'+(lazy ? '' : 'background-image:url(&quot;'+esc(p.img)+'&quot;);')+'background-size:contain;background-position:center"></span>'; if(!p.im) return ""; var k = p.im[1], url = 'cat/p'+String(p.im[0]).padStart(2,"0")+'.webp'; return '<span class="big" role="img" aria-label="'+esc(alt)+'"'+(lazy ? ' data-bg="'+url+'"' : '')+' style="'+(lazy ? '' : 'background-image:url('+url+');')+'background-position:'+((k%4)/3*100).toFixed(3)+'% '+(Math.floor(k/4)/2*100).toFixed(3)+'%"></span>'; }
+  function thumbHtml(p, fm){ if(p.img) return '<span class="thumb" style="background-image:url(&quot;'+esc(p.img)+'&quot;);background-size:cover;background-position:center"></span>'; return p.im ? '<span class="thumb" style="'+thumbStyle(p)+'"></span>' : ic(fm.ic, stroke(fm)).replace("<svg ", "<svg"+strokeStyle(fm)+" "); }
+  function bigHtml(p, alt, lazy){ if(p.img) return '<span class="big" role="img" aria-label="'+esc(alt)+'"'+(lazy ? ' data-bg="&quot;'+esc(p.img)+'&quot;"' : '')+' style="'+(lazy ? '' : 'background-image:url(&quot;'+esc(p.img)+'&quot;);')+'background-size:contain;background-position:center"></span>'; if(!p.im) return ""; var k = p.im[1], url = 'cat/p'+String(p.im[0]).padStart(2,"0")+'.webp'; return '<span class="big" role="img" aria-label="'+esc(alt)+'"'+(lazy ? ' data-bg="'+url+'"' : '')+' style="'+(lazy ? '' : 'background-image:url('+url+');')+'background-position:'+((k%4)/3*100).toFixed(3)+'% '+(Math.floor(k/4)/2*100).toFixed(3)+'%"></span>'; }
   function mins(v){
     if(!v) return null; var u = String(v).toLowerCase();
     if(u === "no") return 0; if(u === "sí" || u === "si") return null;
