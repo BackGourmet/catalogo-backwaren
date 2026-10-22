@@ -792,8 +792,9 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
   var byId = {}; PRODUCTS.forEach(function(p){ byId[p.id] = p; });
 
   /* Datos de Sage: copia nocturna en Supabase (vista pública catalog_articles_public, sin precios).
-     Sage manda: cada dato que Sage tenga (nombre, línea, ref. del obrador, foto, peso, horno…) sustituye
-     al del catálogo; lo que Sage no tiene (alemán, textos, etiquetas, fotos de uso) se queda como estaba.
+     Sage manda: cada dato que Sage tenga (línea, ref. del obrador, foto, peso, horno…) sustituye al del
+     catálogo; lo que Sage no tiene (alemán, textos, etiquetas, fotos de uso) se queda como estaba.
+     El nombre es el bonito (nombre_catalogo), vinculado al código de Sage; si aún no tiene, el de Sage.
      Esconde lo obsoleto o de baja y añade los artículos activos nuevos de las familias del catálogo.
      Si un producto del catálogo no está en Sage, no se toca. Copia en el navegador para pintar al momento. */
   var SB_URL = "https://bjtwtltxqodgickepcen.supabase.co", SB_KEY = "sb_publishable_yo0SNKFj3Nx0oWe0p5IOTw_67jsPehp";
@@ -826,28 +827,28 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
     sageHidden = {};
     BASE.forEach(function(p){
       var r = sage[p.id];
-      p.sp = p.sp0; p.sref = p.sref0; p.name = p.name0; p.sub = p.sub0; p.img = null; p.sage = false;
+      p.sp = p.sp0; p.sref = p.sref0; p.name = p.name0; p.sub = p.sub0; p.img = null; p.sage = false; p.sageDesc = "";
       if(!r) { list.push(p); return; }
       if(r.activo === false){ sageHidden[p.id] = true; return; }
       var sp = sageSpecs(r.atributos);
       if(p.sp0.peso_bolsa && sp.peso){ sp.peso_bolsa = sp.peso; delete sp.peso; } // en bolsas, el peso de Sage es el de la bolsa
       p.sp = Object.assign({}, p.sp0, sp);
       p.sref = r.codigo_alt2 || p.sref0;
-      p.name = sageName(r.descripcion) || p.name0;
+      p.name = r.nombre_catalogo || p.name0 || sageName(r.descripcion);
       p.sub = sageName(r.subfamilia_nombre) || p.sub0;
-      p.img = sageImg(r.imagen); p.sage = true;
+      p.img = sageImg(r.imagen); p.sage = true; p.sageDesc = r.descripcion || "";
       vote(famOf, r.familia, p.fam); vote(famOfSub, r.familia + "|" + r.subfamilia, p.fam);
       list.push(p);
     });
     rows.forEach(function(r){
       var id = String(r.codigo || ""); if(!id || r.activo === false || sage[id] !== r || baseIds[id]) return;
       var k = r.familia + "|" + r.subfamilia, fam = top(famOfSub, k) || top(famOf, r.familia);
-      var name = sageName(r.descripcion);
+      var name = r.nombre_catalogo || sageName(r.descripcion);
       if(!fam || !famBy[fam] || !name) return; // familia que el catálogo no trabaja: no se añade
       var p = byId[id] || {};
       p.id = id; p.cod = id; p.ref = id; p.sref = r.codigo_alt2 || ""; p.name = name; p.de = ""; p.desc = "";
       p.fam = fam; p.sub = sageName(r.subfamilia_nombre); p.sp = sageSpecs(r.atributos);
-      p.tags = []; p.uso = null; p.im = null; p.img = sageImg(r.imagen); p.life = []; p.sage = true;
+      p.tags = []; p.uso = null; p.im = null; p.img = sageImg(r.imagen); p.life = []; p.sage = true; p.sageDesc = r.descripcion || "";
       byId[id] = p; list.push(p);
     });
     PRODUCTS = list;
@@ -855,7 +856,7 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
   }
   (function(){ try { applySage(JSON.parse(localStorage.getItem(SAGE_CACHE) || "null")); } catch(e){} })();
   function loadSage(done){
-    var cols = "select=codigo,codigo_alt2,descripcion,familia,subfamilia,subfamilia_nombre,imagen,atributos,activo", out = [];
+    var cols = "select=codigo,codigo_alt2,descripcion,familia,subfamilia,subfamilia_nombre,imagen,atributos,activo,nombre_catalogo", out = [];
     function page(from){
       return sb("catalog_articles_public?" + cols + "&activo=is.true&order=codigo&limit=1000&offset=" + from).then(function(rows){
         if(!Array.isArray(rows)) throw 0;
@@ -1179,7 +1180,7 @@ body{background:var(--cream,#f4ece1);padding-top:var(--safe-top);padding-bottom:
     else if(m[t[0]] && t[0] === "video") main = '<video src="'+esc(m.video)+'" controls playsinline preload="metadata" style="width:100%;height:100%;object-fit:cover"></video>';
     else if(m[t[0]]) main = '<img src="'+esc(m[t[0]])+'" alt="'+esc(p.name)+', '+esc(t[1].toLowerCase())+'" style="width:100%;height:100%;object-fit:cover">';
     else main = '<div class="ph">'+ic(t[0]==="video"?"i-play":f.ic, stroke(f)).replace("<svg ", "<svg"+strokeStyle(f)+" ")+'<b>'+esc(t[3])+'</b><span>'+esc(t[4])+'</span><span class="pend">'+(t[0]==="video"?"Vídeo pendiente":"Foto pendiente")+'</span></div>';
-    var rows = [["Código de artículo", p.cod ? esc(p.cod) : P], ["Ref. del obrador", p.sref && p.sref !== "-" ? esc(p.sref) : "—"], ["Familia", esc(f.name)], ["Línea", p.sub ? esc(p.sub) : "—"]];
+    var rows = [["Código de artículo", p.cod ? esc(p.cod) : P]].concat(p.sageDesc && p.sageDesc !== p.name ? [["Nombre en Sage", esc(p.sageDesc)]] : []).concat([["Ref. del obrador", p.sref && p.sref !== "-" ? esc(p.sref) : "—"], ["Familia", esc(f.name)], ["Línea", p.sub ? esc(p.sub) : "—"]]);
     if(p.de) rows.push(["Nombre en alemán", '<span lang="de">'+esc(p.de)+'</span>']);
     SPL.forEach(function(s){ if(p.sp[s[0]]) rows.push([s[1], esc(p.sp[s[0]])]); });
     rows.push(["Alérgenos", 'En la ficha técnica <span class="pend">Cargar</span>'], ["Vida útil", P], ["Ficha técnica", "Bajo petición"]);
