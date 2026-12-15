@@ -1,0 +1,11 @@
+# Falla si alguien cambia un <script> de index.html sin recalcular la CSP (la página se quedaría en blanco).
+name: Comprobar CSP
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  csp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: python3 update-csp.py --check
